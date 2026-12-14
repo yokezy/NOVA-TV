@@ -938,6 +938,11 @@ jobs:
 
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.HOME" />
                           <category android:name="android.intent.category.DEFAULT" />
                       </intent-filter>
@@ -1164,7 +1169,7 @@ jobs:
                           recognizer?.destroy(); recognizer = null
                       }
                       override fun onResults(r: Bundle?) {
-                          voiceResult?.success(r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty())
+                          voiceResult?.success(r?.getStringArrayList(RecognizerIntent.EXTRA_RESULTS).orEmpty())
                           voiceResult = null
                           recognizer?.destroy(); recognizer = null
                       }
