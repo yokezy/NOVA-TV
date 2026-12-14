@@ -1896,7 +1896,7 @@ jobs:
 
               override fun onRequestPermissionsResult(
                   requestCode: Int,
-                  permissions: Array<out String>,
+                  permissions: Array<String>,
                   grantResults: IntArray
               ) {
                   super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -2383,7 +2383,6 @@ jobs:
               </queries>
 
               <application
-                  android:name="${applicationName}"
                   android:label="NOVA-TV"
                   android:icon="@mipmap/ic_launcher"
                   android:usesCleartextTraffic="true">
