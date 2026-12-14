@@ -1,0 +1,1235 @@
+name: Build NOVA-TV APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.22.0'
+          channel: stable
+          cache: true
+
+      - name: Generate project
+        run: |
+          flutter create --platforms=android --org com.lumentv --project-name launcher --overwrite .
+
+          cat << 'EOF' > pubspec.yaml
+          name: launcher
+          description: NOVA-TV
+          publish_to: none
+          version: 1.0.0+1
+
+          environment:
+            sdk: ">=3.3.0 <4.0.0"
+
+          dependencies:
+            flutter:
+              sdk: flutter
+            video_player: ^2.9.1
+
+          flutter:
+            uses-material-design: true
+          EOF
+
+          mkdir -p lib
+          cat << 'EOF' > lib/main.dart
+          import 'dart:async';
+          import 'dart:convert';
+          import 'dart:io';
+
+          import 'package:flutter/material.dart';
+          import 'package:flutter/services.dart';
+          import 'package:video_player/video_player.dart';
+
+          const _ch = MethodChannel('com.lumentv.launcher/native');
+
+          void main() {
+            WidgetsFlutterBinding.ensureInitialized();
+            runApp(const App());
+          }
+
+          class App extends StatelessWidget {
+            const App({super.key});
+            @override
+            Widget build(BuildContext context) {
+              return MaterialApp(
+                title: 'NOVA-TV',
+                debugShowCheckedModeBanner: false,
+                theme: ThemeData.dark(useMaterial3: true).copyWith(
+                  scaffoldBackgroundColor: const Color(0xFF0B0F14),
+                ),
+                builder: (_, child) => ScreensaverHost(child: child ?? const SizedBox()),
+                home: const Launcher(),
+              );
+            }
+          }
+
+          class ScreensaverHost extends StatefulWidget {
+            final Widget child;
+            const ScreensaverHost({super.key, required this.child});
+            @override
+            State<ScreensaverHost> createState() => _ScreensaverHostState();
+          }
+
+          class _ScreensaverHostState extends State<ScreensaverHost> {
+            Timer? _timer;
+            bool _show = false;
+
+            @override
+            void initState() {
+              super.initState();
+              HardwareKeyboard.instance.addHandler(_onKey);
+              _restart();
+            }
+
+            void _restart() {
+              _timer?.cancel();
+              _timer = Timer(const Duration(minutes: 3), () {
+                if (mounted) setState(() => _show = true);
+              });
+            }
+
+            bool _onKey(KeyEvent e) {
+              if (e is KeyDownEvent) {
+                if (_show) {
+                  setState(() => _show = false);
+                  _restart();
+                  return true;
+                }
+                _restart();
+              }
+              return false;
+            }
+
+            @override
+            void dispose() {
+              _timer?.cancel();
+              HardwareKeyboard.instance.removeHandler(_onKey);
+              super.dispose();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Stack(children: [
+                widget.child,
+                if (_show) const Positioned.fill(child: _Clock()),
+              ]);
+            }
+          }
+
+          class _Clock extends StatefulWidget {
+            const _Clock();
+            @override
+            State<_Clock> createState() => _ClockState();
+          }
+
+          class _ClockState extends State<_Clock> {
+            Timer? _t;
+            DateTime _now = DateTime.now();
+            @override
+            void initState() {
+              super.initState();
+              _t = Timer.periodic(const Duration(seconds: 1), (_) {
+                if (mounted) setState(() => _now = DateTime.now());
+              });
+            }
+            @override
+            void dispose() { _t?.cancel(); super.dispose(); }
+            @override
+            Widget build(BuildContext context) {
+              final h = _now.hour.toString().padLeft(2, '0');
+              final m = _now.minute.toString().padLeft(2, '0');
+              return Container(
+                color: Colors.black,
+                child: Center(
+                  child: Text('$h:$m',
+                      style: const TextStyle(
+                          fontSize: 160, fontWeight: FontWeight.w200, color: Colors.white)),
+                ),
+              );
+            }
+          }
+
+          class Launcher extends StatefulWidget {
+            const Launcher({super.key});
+            @override
+            State<Launcher> createState() => _LauncherState();
+          }
+
+          class _LauncherState extends State<Launcher> {
+            final _items = const [
+              (Icons.mic, 'Голос', _VoicePage()),
+              (Icons.live_tv, 'Live TV', _LiveTvPage()),
+              (Icons.video_library, 'Медиа', _MediaPage()),
+              (Icons.settings, 'Настройки', _SettingsPage()),
+            ];
+            int _focus = 0;
+
+            KeyEventResult _onKey(FocusNode _, KeyEvent e) {
+              if (e is! KeyDownEvent) return KeyEventResult.ignored;
+              final k = e.logicalKey;
+              if (k == LogicalKeyboardKey.arrowRight) {
+                setState(() => _focus = (_focus + 1) % _items.length);
+                return KeyEventResult.handled;
+              }
+              if (k == LogicalKeyboardKey.arrowLeft) {
+                setState(() => _focus = (_focus - 1 + _items.length) % _items.length);
+                return KeyEventResult.handled;
+              }
+              if (k == LogicalKeyboardKey.enter || k == LogicalKeyboardKey.select) {
+                Navigator.of(context).push(MaterialPageRoute(builder: (_) => _items[_focus].$3));
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.ignored;
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Focus(
+                autofocus: true,
+                onKeyEvent: _onKey,
+                child: Scaffold(
+                  body: Column(children: [
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(40, 24, 40, 8),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text('NOVA-TV',
+                            style: TextStyle(fontSize: 28, fontWeight: FontWeight.w700, letterSpacing: 2)),
+                      ),
+                    ),
+                    Expanded(
+                      child: Center(
+                        child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                          for (var i = 0; i < _items.length; i++)
+                            _Tile(
+                              icon: _items[i].$1,
+                              label: _items[i].$2,
+                              focused: i == _focus,
+                              onTap: () {
+                                setState(() => _focus = i);
+                                Navigator.of(context).push(MaterialPageRoute(builder: (_) => _items[i].$3));
+                              },
+                            ),
+                        ]),
+                      ),
+                    ),
+                  ]),
+                ),
+              );
+            }
+          }
+
+          class _Tile extends StatelessWidget {
+            final IconData icon;
+            final String label;
+            final bool focused;
+            final VoidCallback onTap;
+            const _Tile({required this.icon, required this.label, required this.focused, required this.onTap});
+
+            @override
+            Widget build(BuildContext context) {
+              return AnimatedContainer(
+                duration: const Duration(milliseconds: 140),
+                margin: const EdgeInsets.all(12),
+                width: focused ? 240 : 200,
+                height: focused ? 240 : 200,
+                decoration: BoxDecoration(
+                  color: focused ? const Color(0xFF1E88E5) : const Color(0xFF1A2230),
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: InkWell(
+                  onTap: onTap,
+                  borderRadius: BorderRadius.circular(18),
+                  child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                    Icon(icon, size: focused ? 80 : 64, color: Colors.white),
+                    const SizedBox(height: 16),
+                    Text(label,
+                        style: TextStyle(fontSize: focused ? 22 : 18,
+                            fontWeight: FontWeight.w600, color: Colors.white)),
+                  ]),
+                ),
+              );
+            }
+          }
+
+          class _Channel {
+            final String name, url;
+            final String? group;
+            _Channel(this.name, this.url, this.group);
+          }
+
+          class _LiveTvPage extends StatefulWidget {
+            const _LiveTvPage();
+            @override
+            State<_LiveTvPage> createState() => _LiveTvPageState();
+          }
+
+          class _LiveTvPageState extends State<_LiveTvPage> {
+            static const _m3uUrl = 'https://iptv-org.github.io/iptv/index.m3u';
+            List<_Channel> _all = [];
+            List<_Channel> _filtered = [];
+            List<String> _groups = ['Все'];
+            String _group = 'Все';
+            int _focus = 0;
+            String _status = 'Загрузка…';
+
+            @override
+            void initState() {
+              super.initState();
+              _download();
+            }
+
+            Future<void> _download() async {
+              try {
+                final client = HttpClient();
+                final resp = await (await client.getUrl(Uri.parse(_m3uUrl))).close();
+                final text = await resp.transform(utf8.decoder).join();
+                final channels = <_Channel>[];
+                String? name, group;
+                for (final raw in const LineSplitter().convert(text)) {
+                  final line = raw.trim();
+                  if (line.startsWith('#EXTINF')) {
+                    group = RegExp('group-title="([^"]*)"').firstMatch(line)?.group(1);
+                    final comma = line.lastIndexOf(',');
+                    name = comma >= 0 ? line.substring(comma + 1).trim() : 'Без названия';
+                  } else if (!line.startsWith('#') && name != null && line.isNotEmpty) {
+                    channels.add(_Channel(name, line, group));
+                    name = null;
+                  }
+                }
+                final groups = {'Все'};
+                for (final c in channels) {
+                  if (c.group != null && c.group!.isNotEmpty) groups.add(c.group!);
+                }
+                if (!mounted) return;
+                setState(() {
+                  _all = channels;
+                  _filtered = channels;
+                  _groups = groups.toList();
+                  _status = '${channels.length} каналов';
+                });
+              } catch (e) {
+                if (mounted) setState(() => _status = 'Ошибка: $e');
+              }
+            }
+
+            void _setGroup(String g) {
+              setState(() {
+                _group = g;
+                _focus = 0;
+                _filtered = g == 'Все' ? _all : _all.where((c) => c.group == g).toList();
+              });
+            }
+
+            KeyEventResult _onKey(FocusNode _, KeyEvent e) {
+              if (e is! KeyDownEvent) return KeyEventResult.ignored;
+              final k = e.logicalKey;
+              if (k == LogicalKeyboardKey.arrowDown) {
+                setState(() => _focus = (_focus + 1).clamp(0, _filtered.isEmpty ? 0 : _filtered.length - 1));
+                return KeyEventResult.handled;
+              }
+              if (k == LogicalKeyboardKey.arrowUp) {
+                setState(() => _focus = (_focus - 1).clamp(0, _filtered.isEmpty ? 0 : _filtered.length - 1));
+                return KeyEventResult.handled;
+              }
+              if ((k == LogicalKeyboardKey.enter || k == LogicalKeyboardKey.select) && _filtered.isNotEmpty) {
+                final c = _filtered[_focus];
+                Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => Player(url: c.url, title: c.name, live: true),
+                ));
+                return KeyEventResult.handled;
+              }
+              if (k == LogicalKeyboardKey.escape || k == LogicalKeyboardKey.browserBack) {
+                Navigator.of(context).pop();
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.ignored;
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Focus(
+                autofocus: true,
+                onKeyEvent: _onKey,
+                child: Scaffold(
+                  body: Column(children: [
+                    _topBar('Live TV', _status),
+                    SizedBox(
+                      height: 48,
+                      child: ListView.builder(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        itemCount: _groups.length,
+                        itemBuilder: (_, i) {
+                          final g = _groups[i];
+                          final a = g == _group;
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: GestureDetector(
+                              onTap: () => _setGroup(g),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                                decoration: BoxDecoration(
+                                  color: a ? const Color(0xFF1E88E5) : const Color(0xFF151B24),
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: Text(g, style: const TextStyle(color: Colors.white)),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    Expanded(
+                      child: _filtered.isEmpty
+                          ? Center(child: Text(_status, style: const TextStyle(color: Colors.white54)))
+                          : ListView.builder(
+                              itemCount: _filtered.length,
+                              itemBuilder: (_, i) {
+                                final c = _filtered[i];
+                                final f = i == _focus;
+                                return Container(
+                                  margin: const EdgeInsets.symmetric(horizontal: 40, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: f ? const Color(0xFF1E88E5) : const Color(0xFF151B24),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: ListTile(
+                                    leading: const Icon(Icons.live_tv, color: Colors.white),
+                                    title: Text(c.name, style: const TextStyle(color: Colors.white)),
+                                    subtitle: Text(c.group ?? '', style: const TextStyle(color: Colors.white54)),
+                                    onTap: () {
+                                      setState(() => _focus = i);
+                                      Navigator.of(context).push(MaterialPageRoute(
+                                        builder: (_) => Player(url: c.url, title: c.name, live: true),
+                                      ));
+                                    },
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                  ]),
+                ),
+              );
+            }
+          }
+
+          class _MediaPage extends StatefulWidget {
+            const _MediaPage();
+            @override
+            State<_MediaPage> createState() => _MediaPageState();
+          }
+
+          class _MediaPageState extends State<_MediaPage> {
+            String? _tree;
+            String _path = '';
+            List<Map<String, dynamic>> _files = [];
+            int _focus = 0;
+            String _status = '';
+
+            @override
+            void initState() {
+              super.initState();
+              _loadSaved();
+            }
+
+            Future<void> _loadSaved() async {
+              final roots = await _ch.invokeMethod<List>('usb.roots') ?? [];
+              if (roots.isNotEmpty) {
+                _tree = roots.first['treeUri'] as String?;
+                if (_tree != null) _refresh();
+              }
+            }
+
+            Future<void> _pickUsb() async {
+              final tree = await _ch.invokeMethod<String>('usb.pick');
+              if (tree != null) {
+                setState(() { _tree = tree; _path = ''; });
+                _refresh();
+              }
+            }
+
+            Future<void> _refresh() async {
+              if (_tree == null) return;
+              try {
+                final list = await _ch.invokeMethod<List>('usb.list', {
+                  'tree': _tree, 'path': _path,
+                }) ?? [];
+                setState(() {
+                  _files = list.map((e) => Map<String, dynamic>.from(e as Map)).toList()
+                    ..sort((a, b) {
+                      final ad = (a['isDir'] as bool? ?? false) ? 0 : 1;
+                      final bd = (b['isDir'] as bool? ?? false) ? 0 : 1;
+                      if (ad != bd) return ad - bd;
+                      return (a['name'] as String).toLowerCase()
+                          .compareTo((b['name'] as String).toLowerCase());
+                    });
+                  _focus = 0;
+                  _status = '${_files.length} файлов';
+                });
+              } catch (e) {
+                setState(() => _status = 'Ошибка: $e');
+              }
+            }
+
+            void _open(int i) {
+              final f = _files[i];
+              if (f['isDir'] == true) {
+                setState(() => _path = f['path'] as String);
+                _refresh();
+              } else if (f['isVideo'] == true) {
+                Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => Player(url: f['uri'] as String, title: f['name'] as String, local: true),
+                ));
+              } else {
+                setState(() => _status = 'Не видео: ${f['name']}');
+              }
+            }
+
+            void _up() {
+              if (_path.isEmpty) return;
+              final i = _path.lastIndexOf('/');
+              setState(() => _path = i < 0 ? '' : _path.substring(0, i));
+              _refresh();
+            }
+
+            KeyEventResult _onKey(FocusNode _, KeyEvent e) {
+              if (e is! KeyDownEvent) return KeyEventResult.ignored;
+              final k = e.logicalKey;
+              if (k == LogicalKeyboardKey.arrowDown) {
+                setState(() => _focus = (_focus + 1).clamp(0, _files.isEmpty ? 0 : _files.length - 1));
+                return KeyEventResult.handled;
+              }
+              if (k == LogicalKeyboardKey.arrowUp) {
+                setState(() => _focus = (_focus - 1).clamp(0, _files.isEmpty ? 0 : _files.length - 1));
+                return KeyEventResult.handled;
+              }
+              if ((k == LogicalKeyboardKey.enter || k == LogicalKeyboardKey.select) && _files.isNotEmpty) {
+                _open(_focus);
+                return KeyEventResult.handled;
+              }
+              if (k == LogicalKeyboardKey.escape || k == LogicalKeyboardKey.browserBack) {
+                _path.isEmpty ? Navigator.of(context).pop() : _up();
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.ignored;
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Focus(
+                autofocus: true,
+                onKeyEvent: _onKey,
+                child: Scaffold(
+                  body: Column(children: [
+                    _topBar('/$_path', _status,
+                        trailing: TextButton.icon(
+                          onPressed: _pickUsb,
+                          icon: const Icon(Icons.usb, color: Colors.white),
+                          label: const Text('USB', style: TextStyle(color: Colors.white)),
+                        )),
+                    Expanded(
+                      child: _files.isEmpty
+                          ? Center(
+                              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                                const Text('Файлов нет', style: TextStyle(color: Colors.white54, fontSize: 16)),
+                                const SizedBox(height: 16),
+                                ElevatedButton(
+                                  onPressed: _pickUsb,
+                                  child: const Text('Подключить USB-флешку'),
+                                ),
+                              ]),
+                            )
+                          : ListView.builder(
+                              itemCount: _files.length,
+                              itemBuilder: (_, i) {
+                                final f = _files[i];
+                                final focused = i == _focus;
+                                return Container(
+                                  margin: const EdgeInsets.symmetric(horizontal: 40, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: focused ? const Color(0xFF1E88E5) : const Color(0xFF151B24),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: ListTile(
+                                    leading: Icon(
+                                      f['isDir'] == true ? Icons.folder :
+                                      f['isVideo'] == true ? Icons.movie : Icons.insert_drive_file,
+                                      color: Colors.white,
+                                    ),
+                                    title: Text(f['name'] as String, style: const TextStyle(color: Colors.white)),
+                                    onTap: () { setState(() => _focus = i); _open(i); },
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                  ]),
+                ),
+              );
+            }
+          }
+
+          class _SettingsPage extends StatefulWidget {
+            const _SettingsPage();
+            @override
+            State<_SettingsPage> createState() => _SettingsPageState();
+          }
+
+          class _SettingsPageState extends State<_SettingsPage> {
+            final _rows = <(String, IconData, String)>[
+              ('Wi-Fi', Icons.wifi, 'settings.wifi'),
+              ('Ethernet', Icons.settings_ethernet, 'settings.ethernet'),
+              ('Звук', Icons.volume_up, 'settings.sound'),
+              ('Дисплей', Icons.tv, 'settings.display'),
+              ('Приложение', Icons.apps, 'settings.app'),
+            ];
+            int _focus = 0;
+            int _vol = 0, _max = 15;
+
+            @override
+            void initState() {
+              super.initState();
+              _readVol();
+            }
+
+            Future<void> _readVol() async {
+              try {
+                final v = await _ch.invokeMethod<Map>('settings.volGet') ?? {};
+                setState(() {
+                  _vol = (v['current'] as num?)?.toInt() ?? 0;
+                  _max = (v['max'] as num?)?.toInt() ?? 15;
+                });
+              } catch (_) {}
+            }
+
+            Future<void> _volAdd(int d) async {
+              final next = (_vol + d).clamp(0, _max);
+              await _ch.invokeMethod('settings.volSet', {'level': next});
+              _readVol();
+            }
+
+            KeyEventResult _onKey(FocusNode _, KeyEvent e) {
+              if (e is! KeyDownEvent) return KeyEventResult.ignored;
+              final k = e.logicalKey;
+              if (k == LogicalKeyboardKey.arrowDown) {
+                setState(() => _focus = (_focus + 1) % _rows.length);
+                return KeyEventResult.handled;
+              }
+              if (k == LogicalKeyboardKey.arrowUp) {
+                setState(() => _focus = (_focus - 1 + _rows.length) % _rows.length);
+                return KeyEventResult.handled;
+              }
+              if (k == LogicalKeyboardKey.arrowRight) { _volAdd(3); return KeyEventResult.handled; }
+              if (k == LogicalKeyboardKey.arrowLeft) { _volAdd(-3); return KeyEventResult.handled; }
+              if (k == LogicalKeyboardKey.enter || k == LogicalKeyboardKey.select) {
+                _ch.invokeMethod(_rows[_focus].$3).catchError((_) {});
+                return KeyEventResult.handled;
+              }
+              if (k == LogicalKeyboardKey.escape || k == LogicalKeyboardKey.browserBack) {
+                Navigator.of(context).pop();
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.ignored;
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Focus(
+                autofocus: true,
+                onKeyEvent: _onKey,
+                child: Scaffold(
+                  body: Column(children: [
+                    _topBar('Настройки', 'Громкость: $_vol/$_max  (◄ ► на пульте)'),
+                    Expanded(
+                      child: ListView.builder(
+                        padding: const EdgeInsets.symmetric(horizontal: 40),
+                        itemCount: _rows.length,
+                        itemBuilder: (_, i) {
+                          final f = i == _focus;
+                          return Container(
+                            margin: const EdgeInsets.symmetric(vertical: 4),
+                            decoration: BoxDecoration(
+                              color: f ? const Color(0xFF1E88E5) : const Color(0xFF151B24),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: ListTile(
+                              leading: Icon(_rows[i].$2, color: Colors.white),
+                              title: Text(_rows[i].$1, style: const TextStyle(color: Colors.white, fontSize: 16)),
+                              trailing: const Icon(Icons.chevron_right, color: Colors.white54),
+                              onTap: () {
+                                setState(() => _focus = i);
+                                _ch.invokeMethod(_rows[i].$3).catchError((_) {});
+                              },
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ]),
+                ),
+              );
+            }
+          }
+
+          class _VoicePage extends StatefulWidget {
+            const _VoicePage();
+            @override
+            State<_VoicePage> createState() => _VoicePageState();
+          }
+
+          class _VoicePageState extends State<_VoicePage> {
+            bool _listening = false;
+            String _status = 'Нажмите Enter — говорите';
+            String? _recognized;
+
+            Future<void> _start() async {
+              if (_listening) {
+                await _ch.invokeMethod('voice.cancel');
+                setState(() { _listening = false; _status = 'Отменено'; });
+                return;
+              }
+              try {
+                final ok = await _ch.invokeMethod<bool>('voice.available') ?? false;
+                if (!ok) {
+                  setState(() => _status = 'Голосовой ввод недоступен\n(нужен Google Speech на TV)');
+                  return;
+                }
+                await _ch.invokeMethod('voice.perm');
+                setState(() { _listening = true; _status = 'Говорите…'; _recognized = null; });
+                final list = await _ch.invokeMethod<List>('voice.start', {'lang': 'ru-RU'});
+                final text = (list ?? []).map((e) => e.toString()).toList();
+                if (!mounted) return;
+                setState(() {
+                  _listening = false;
+                  _recognized = text.isNotEmpty ? text.first : null;
+                  _status = _recognized == null ? 'Ничего не расслышал' : 'Вы сказали:';
+                });
+                if (_recognized != null) _dispatch(_recognized!);
+              } catch (e) {
+                if (mounted) setState(() { _listening = false; _status = 'Ошибка: $e'; });
+              }
+            }
+
+            Future<void> _dispatch(String q) async {
+              final s = q.toLowerCase().trim();
+              if (RegExp(r'^(громче|погромче|увеличь)').hasMatch(s)) {
+                final v = await _ch.invokeMethod<Map>('settings.volGet') ?? {};
+                final cur = (v['current'] as num?)?.toInt() ?? 0;
+                final max = (v['max'] as num?)?.toInt() ?? 15;
+                await _ch.invokeMethod('settings.volSet', {'level': (cur + 3).clamp(0, max)});
+                if (mounted) Navigator.of(context).pop();
+                return;
+              }
+              if (RegExp(r'^(тише|потише|уменьши)').hasMatch(s)) {
+                final v = await _ch.invokeMethod<Map>('settings.volGet') ?? {};
+                final cur = (v['current'] as num?)?.toInt() ?? 0;
+                await _ch.invokeMethod('settings.volSet', {'level': (cur - 3).clamp(0, 15)});
+                if (mounted) Navigator.of(context).pop();
+                return;
+              }
+              if (RegExp(r'открой.*(настройки|settings)').hasMatch(s)) {
+                if (mounted) {
+                  Navigator.of(context).pop();
+                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => const _SettingsPage()));
+                }
+                return;
+              }
+              final m = RegExp(r'^открой\s+(.+)$').firstMatch(s);
+              if (m != null) {
+                final ok = await _ch.invokeMethod<bool>('voice.openApp', {'name': m.group(1)!.trim()}) ?? false;
+                if (ok && mounted) Navigator.of(context).pop();
+                return;
+              }
+              setState(() => _status = 'Не понял команду: "$q"');
+            }
+
+            KeyEventResult _onKey(FocusNode _, KeyEvent e) {
+              if (e is! KeyDownEvent) return KeyEventResult.ignored;
+              if (e.logicalKey == LogicalKeyboardKey.enter ||
+                  e.logicalKey == LogicalKeyboardKey.select ||
+                  e.logicalKey == LogicalKeyboardKey.voiceAssist) {
+                _start();
+                return KeyEventResult.handled;
+              }
+              if (e.logicalKey == LogicalKeyboardKey.escape ||
+                  e.logicalKey == LogicalKeyboardKey.browserBack) {
+                Navigator.of(context).pop();
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.ignored;
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Focus(
+                autofocus: true,
+                onKeyEvent: _onKey,
+                child: Scaffold(
+                  body: Center(
+                    child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      GestureDetector(
+                        onTap: _start,
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 200),
+                          width: _listening ? 160 : 120,
+                          height: _listening ? 160 : 120,
+                          decoration: BoxDecoration(
+                            color: _listening ? Colors.red : const Color(0xFF1E88E5),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.mic, size: 64, color: Colors.white),
+                        ),
+                      ),
+                      const SizedBox(height: 32),
+                      Text(_status, style: const TextStyle(fontSize: 20, color: Colors.white)),
+                      if (_recognized != null) ...[
+                        const SizedBox(height: 12),
+                        Text('«$_recognized»', style: const TextStyle(fontSize: 16, color: Colors.white70)),
+                      ],
+                    ]),
+                  ),
+                ),
+              );
+            }
+          }
+
+          class Player extends StatefulWidget {
+            final String url;
+            final String? title;
+            final bool live, local;
+            const Player({super.key, required this.url, this.title, this.live = false, this.local = false});
+            @override
+            State<Player> createState() => _PlayerState();
+          }
+
+          class _PlayerState extends State<Player> {
+            late VideoPlayerController _c;
+
+            @override
+            void initState() {
+              super.initState();
+              _c = (widget.local
+                  ? VideoPlayerController.contentUri(Uri.parse(widget.url))
+                  : VideoPlayerController.networkUrl(Uri.parse(widget.url)))
+                ..initialize().then((_) {
+                  if (mounted) setState(() {});
+                  _c.play();
+                });
+            }
+
+            @override
+            void dispose() { _c.dispose(); super.dispose(); }
+
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                backgroundColor: Colors.black,
+                body: Stack(children: [
+                  Center(
+                    child: _c.value.isInitialized
+                        ? AspectRatio(aspectRatio: _c.value.aspectRatio, child: VideoPlayer(_c))
+                        : const CircularProgressIndicator(),
+                  ),
+                  if (widget.title != null)
+                    Positioned(
+                      top: 0, left: 0, right: 0,
+                      child: Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: const BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter, end: Alignment.bottomCenter,
+                            colors: [Colors.black87, Colors.transparent],
+                          ),
+                        ),
+                        child: Row(children: [
+                          if (widget.live)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              margin: const EdgeInsets.only(right: 12),
+                              decoration: BoxDecoration(
+                                color: Colors.red, borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: const Text('LIVE', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                            ),
+                          Expanded(child: Text(widget.title!,
+                              style: const TextStyle(fontSize: 18, color: Colors.white),
+                              overflow: TextOverflow.ellipsis)),
+                        ]),
+                      ),
+                    ),
+                ]),
+                floatingActionButton: FloatingActionButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Icon(Icons.close),
+                ),
+              );
+            }
+          }
+
+          Widget _topBar(String title, String status, {Widget? trailing}) {
+            return Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(children: [
+                Builder(builder: (ctx) => IconButton(
+                  icon: const Icon(Icons.arrow_back, color: Colors.white),
+                  onPressed: () => Navigator.of(ctx).pop(),
+                )),
+                Expanded(child: Text(title,
+                    style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
+                    overflow: TextOverflow.ellipsis)),
+                if (status.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 12),
+                    child: Text(status, style: const TextStyle(color: Colors.white54, fontSize: 13)),
+                  ),
+                if (trailing != null) trailing,
+              ]),
+            );
+          }
+          EOF
+
+          cat << 'EOF' > android/app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+              <uses-feature android:name="android.software.leanback" android:required="true" />
+              <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+              <application
+                  android:name="${applicationName}"
+                  android:label="NOVA-TV"
+                  android:icon="@mipmap/ic_launcher"
+                  android:usesCleartextTraffic="true">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="landscape"
+                      android:launchMode="singleTask"
+                      android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                      </intent-filter>
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.HOME" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                      </intent-filter>
+                  </activity>
+
+                  <receiver android:name=".BootReceiver" android:enabled="true" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED" />
+                          <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                      </intent-filter>
+                  </receiver>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > android/app/src/main/kotlin/com/lumentv/launcher/MainActivity.kt
+          package com.lumentv.launcher
+
+          import android.Manifest
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.media.AudioManager
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.DocumentsContract
+          import android.provider.Settings
+          import android.speech.RecognitionListener
+          import android.speech.RecognizerIntent
+          import android.speech.SpeechRecognizer
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+
+          class MainActivity : FlutterActivity() {
+              private val channel = "com.lumentv.launcher/native"
+              private var recognizer: SpeechRecognizer? = null
+              private var voiceResult: MethodChannel.Result? = null
+              private var usbResult: MethodChannel.Result? = null
+              private val REQ_USB = 100
+              private val REQ_PERM = 101
+
+              override fun configureFlutterEngine(engine: FlutterEngine) {
+                  super.configureFlutterEngine(engine)
+                  MethodChannel(engine.dartExecutor.binaryMessenger, channel)
+                      .setMethodCallHandler { call, result ->
+                          try {
+                              when (call.method) {
+                                  "settings.wifi"     -> { open(Settings.ACTION_WIFI_SETTINGS); result.success(true) }
+                                  "settings.ethernet" -> { open("android.settings.ETHERNET_SETTINGS"); result.success(true) }
+                                  "settings.sound"    -> { open(Settings.ACTION_SOUND_SETTINGS); result.success(true) }
+                                  "settings.display"  -> { open(Settings.ACTION_DISPLAY_SETTINGS); result.success(true) }
+                                  "settings.app"      -> {
+                                      startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                          .setData(Uri.parse("package:$packageName")))
+                                      result.success(true)
+                                  }
+                                  "settings.volGet" -> {
+                                      val am = getSystemService(AUDIO_SERVICE) as AudioManager
+                                      result.success(mapOf(
+                                          "current" to am.getStreamVolume(AudioManager.STREAM_MUSIC),
+                                          "max"     to am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                      ))
+                                  }
+                                  "settings.volSet" -> {
+                                      val level = call.argument<Int>("level") ?: 0
+                                      val am = getSystemService(AUDIO_SERVICE) as AudioManager
+                                      val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                      am.setStreamVolume(AudioManager.STREAM_MUSIC, level.coerceIn(0, max), 0)
+                                      result.success(true)
+                                  }
+                                  "usb.pick" -> {
+                                      usbResult = result
+                                      startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                                          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                                  Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                                      }, REQ_USB)
+                                  }
+                                  "usb.roots" -> result.success(savedRoots())
+                                  "usb.list" -> {
+                                      val tree = Uri.parse(call.argument<String>("tree")!!)
+                                      val path = call.argument<String>("path") ?: ""
+                                      result.success(listDir(tree, path))
+                                  }
+                                  "voice.available" -> result.success(SpeechRecognizer.isRecognitionAvailable(this))
+                                  "voice.perm" -> {
+                                      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                                          requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_PERM)
+                                      }
+                                      result.success(true)
+                                  }
+                                  "voice.start" -> startVoice(call, result)
+                                  "voice.cancel" -> {
+                                      recognizer?.destroy(); recognizer = null
+                                      voiceResult?.error("cancel", "cancelled", null)
+                                      voiceResult = null
+                                      result.success(true)
+                                  }
+                                  "voice.openApp" -> {
+                                      val name = call.argument<String>("name") ?: ""
+                                      result.success(launchApp(name))
+                                  }
+                                  else -> result.notImplemented()
+                              }
+                          } catch (e: Throwable) {
+                              result.error("native", e.message, null)
+                          }
+                      }
+              }
+
+              private fun open(action: String) {
+                  try { startActivity(Intent(action)) } catch (_: Throwable) {}
+              }
+
+              private fun savedRoots(): List<Map<String, Any?>> {
+                  val prefs = getSharedPreferences("usb", MODE_PRIVATE)
+                  return prefs.getStringSet("roots", emptySet()).orEmpty().map {
+                      try {
+                          contentResolver.takePersistableUriPermission(Uri.parse(it),
+                              Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                      } catch (_: Throwable) {}
+                      mapOf("treeUri" to it, "label" to it)
+                  }
+              }
+
+              private fun listDir(tree: Uri, path: String): List<Map<String, Any?>> {
+                  val parent = resolve(tree, path) ?: return emptyList()
+                  val children = DocumentsContract.buildChildDocumentsUriUsingTree(
+                      parent, DocumentsContract.getDocumentId(parent))
+                  val out = mutableListOf<Map<String, Any?>>()
+                  contentResolver.query(children, arrayOf(
+                      DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                      DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                      DocumentsContract.Document.COLUMN_MIME_TYPE
+                  ), null, null, null)?.use { c ->
+                      while (c.moveToNext()) {
+                          val id = c.getString(0)
+                          val name = c.getString(1) ?: continue
+                          val mime = c.getString(2) ?: ""
+                          val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                          val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                          val rel = if (path.isEmpty()) name else "$path/$name"
+                          val ext = name.substringAfterLast('.', "").lowercase()
+                          val isVideo = mime.startsWith("video/") ||
+                                  ext in setOf("mp4","mkv","webm","avi","mov","ts","m3u8")
+                          out.add(mapOf(
+                              "name" to name, "path" to rel, "uri" to uri.toString(),
+                              "isDir" to isDir, "isVideo" to isVideo
+                          ))
+                      }
+                  }
+                  return out
+              }
+
+              private fun resolve(tree: Uri, path: String): Uri? {
+                  if (path.isEmpty()) {
+                      return DocumentsContract.buildDocumentUriUsingTree(tree,
+                          DocumentsContract.getTreeDocumentId(tree))
+                  }
+                  var cur = DocumentsContract.buildDocumentUriUsingTree(tree,
+                      DocumentsContract.getTreeDocumentId(tree))
+                  for (seg in path.split('/')) {
+                      if (seg.isEmpty()) continue
+                      val kids = DocumentsContract.buildChildDocumentsUriUsingTree(
+                          cur, DocumentsContract.getDocumentId(cur))
+                      var found: Uri? = null
+                      contentResolver.query(kids, arrayOf(
+                          DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                          DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                      ), null, null, null)?.use { c ->
+                          while (c.moveToNext()) {
+                              if (c.getString(1) == seg) {
+                                  found = DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))
+                                  break
+                              }
+                          }
+                      }
+                      if (found == null) return null
+                      cur = found!!
+                  }
+                  return cur
+              }
+
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == REQ_USB) {
+                      val tree = data?.data
+                      if (tree != null) {
+                          try {
+                              contentResolver.takePersistableUriPermission(tree,
+                                  Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                              val prefs = getSharedPreferences("usb", MODE_PRIVATE)
+                              val saved = prefs.getStringSet("roots", emptySet()).orEmpty().toMutableSet()
+                              saved.add(tree.toString())
+                              prefs.edit().putStringSet("roots", saved).apply()
+                          } catch (_: Throwable) {}
+                          usbResult?.success(tree.toString())
+                      } else {
+                          usbResult?.success(null)
+                      }
+                      usbResult = null
+                  }
+              }
+
+              private fun startVoice(call: io.flutter.plugin.common.MethodCall, result: MethodChannel.Result) {
+                  recognizer?.destroy()
+                  recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+                  voiceResult = result
+                  val lang = call.argument<String>("lang") ?: "ru-RU"
+                  val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+                      putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                  }
+                  recognizer!!.setRecognitionListener(object : RecognitionListener {
+                      override fun onReadyForSpeech(p: Bundle?) {}
+                      override fun onBeginningOfSpeech() {}
+                      override fun onRmsChanged(r: Float) {}
+                      override fun onBufferReceived(b: ByteArray?) {}
+                      override fun onEndOfSpeech() {}
+                      override fun onEvent(e: Int, p: Bundle?) {}
+                      override fun onPartialResults(p: Bundle?) {}
+                      override fun onError(e: Int) {
+                          voiceResult?.error("asr", "error $e", null); voiceResult = null
+                          recognizer?.destroy(); recognizer = null
+                      }
+                      override fun onResults(r: Bundle?) {
+                          voiceResult?.success(r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty())
+                          voiceResult = null
+                          recognizer?.destroy(); recognizer = null
+                      }
+                  })
+                  recognizer!!.startListening(i)
+              }
+
+              private fun launchApp(name: String): Boolean {
+                  val pm = packageManager
+                  val normalized = name.lowercase().trim()
+                  val intents = listOf(
+                      Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER),
+                      Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                  )
+                  for (i in intents) {
+                      for (res in pm.queryIntentActivities(i, 0)) {
+                          val label = res.loadLabel(pm).toString().lowercase()
+                          val pkg = res.activityInfo.packageName.lowercase()
+                          if (label.contains(normalized) || pkg.contains(normalized)) {
+                              val li = pm.getLeanbackLaunchIntentForPackage(res.activityInfo.packageName)
+                                  ?: pm.getLaunchIntentForPackage(res.activityInfo.packageName) ?: continue
+                              li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                              startActivity(li)
+                              return true
+                          }
+                      }
+                  }
+                  return false
+              }
+          }
+          EOF
+
+          cat << 'EOF' > android/app/src/main/kotlin/com/lumentv/launcher/BootReceiver.kt
+          package com.lumentv.launcher
+
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+
+          class BootReceiver : BroadcastReceiver() {
+              override fun onReceive(ctx: Context, intent: Intent) {
+                  val launch = Intent(ctx, MainActivity::class.java).apply {
+                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                  }
+                  ctx.startActivity(launch)
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: |
+          flutter pub get
+          flutter build apk --release --target-platform android-arm,android-arm64
+          cp build/app/outputs/flutter-apk/app-release.apk NOVA-TV.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NOVA-TV-apk
+          path: NOVA-TV.apk
+          retention-days: 30
+
+      - name: Publish permanent release link
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: NOVA-TV v1.0.${{ github.run_number }}
+          files: NOVA-TV.apk
+          generate_release_notes: true
